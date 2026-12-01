@@ -5,7 +5,20 @@ import { servicePages } from "@/lib/services-content";
 
 import { tools } from "@/lib/tools-content";
 
-const routes = ["", "services", "tools", "portfolio", "articles", "faqs", "about", "contact"];
+const routes = [
+  "",
+  "services",
+  "tools",
+  "portfolio",
+  "articles",
+  "faqs",
+  "about",
+  "contact",
+  "privacy-policy",
+  "terms-of-service",
+  "data-deletion",
+  "cookie-policy",
+];
 const lastModified = new Date("2026-08-02");
 const withTrailingSlash = (path) => (path ? `https://versenext.com/${path}/` : "https://versenext.com/");
 

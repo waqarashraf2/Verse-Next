@@ -105,7 +105,7 @@ const Footer = () => {
                   </svg>
                 </div>
                 <p className="text-slate-300">
-                  Lahore, Pakistan
+                  Lahore, Pakistan · Serving Clients Worldwide
                 </p>
               </div>
               <div className="flex items-start space-x-3">
@@ -133,9 +133,23 @@ const Footer = () => {
           </div>
         </div>
 
-        {/* Copyright */}
-        <div className="mt-12 border-t border-white/10 pt-8 text-center text-slate-400">
+        {/* Copyright & Legal */}
+        <div className="mt-12 flex flex-col items-center justify-between gap-4 border-t border-white/10 pt-8 text-sm text-slate-400 md:flex-row">
           <p>&copy; {new Date().getFullYear()} Verse Next. All rights reserved.</p>
+          <div className="flex flex-wrap items-center justify-center gap-6">
+            <Link href="/privacy-policy" className="transition hover:text-[#d7a915]">
+              Privacy Policy
+            </Link>
+            <Link href="/terms-of-service" className="transition hover:text-[#d7a915]">
+              Terms of Service
+            </Link>
+            <Link href="/data-deletion" className="transition hover:text-[#d7a915]">
+              Data Deletion
+            </Link>
+            <Link href="/cookie-policy" className="transition hover:text-[#d7a915]">
+              Cookie Policy
+            </Link>
+          </div>
         </div>
       </div>
     </footer>
