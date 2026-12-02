@@ -1,0 +1,342 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\LinkedInPost;
+use App\Models\SiteSetting;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+
+class LinkedInAutomationService
+{
+    private const SETTING_GROUP = 'linkedin';
+    private const SETTING_KEY = 'automation_config';
+
+    public function getRawSettings(): array
+    {
+        $setting = SiteSetting::where('group', self::SETTING_GROUP)
+            ->where('key', self::SETTING_KEY)
+            ->first();
+
+        $defaults = [
+            'access_token' => '',
+            'person_urn' => '',
+            'profile_name' => '',
+            'profile_email' => '',
+            'auto_post_enabled' => false,
+            'daily_post_time' => '09:00',
+            'timezone' => 'Asia/Karachi',
+            'tone' => 'Professional, insightful, and practical',
+            'default_topics' => "AI Agents & Business Automation\nCustom Web & Mobile App Engineering\nTechnical SEO & Organic Growth\nSoftware Architecture & Scalability",
+            'last_auto_posted_date' => null,
+            'cron_secret' => '',
+        ];
+
+        $stored = is_array($setting?->value) ? $setting->value : [];
+
+        return array_merge($defaults, $stored);
+    }
+
+    public function getPublicAdminSettings(): array
+    {
+        $raw = $this->getRawSettings();
+        $token = (string) ($raw['access_token'] ?? '');
+        $cronSecret = (string) ($raw['cron_secret'] ?: config('services.linkedin.cron_secret') ?: '');
+
+        if ($cronSecret === '') {
+            $cronSecret = Str::random(32);
+            $this->saveSettings(['cron_secret' => $cronSecret]);
+        }
+
+        return [
+            'has_token' => $token !== '',
+            'masked_token' => $token !== '' ? str_repeat('•', 12) . substr($token, -6) : '',
+            'person_urn' => $raw['person_urn'],
+            'profile_name' => $raw['profile_name'],
+            'profile_email' => $raw['profile_email'],
+            'auto_post_enabled' => (bool) $raw['auto_post_enabled'],
+            'daily_post_time' => $raw['daily_post_time'],
+            'timezone' => $raw['timezone'],
+            'tone' => $raw['tone'],
+            'default_topics' => $raw['default_topics'],
+            'last_auto_posted_date' => $raw['last_auto_posted_date'],
+            'cron_secret' => $cronSecret,
+        ];
+    }
+
+    public function saveSettings(array $updates): array
+    {
+        $current = $this->getRawSettings();
+        $merged = array_merge($current, $updates);
+
+        SiteSetting::updateOrCreate(
+            ['group' => self::SETTING_GROUP, 'key' => self::SETTING_KEY],
+            ['value' => $merged, 'is_public' => false]
+        );
+
+        return $merged;
+    }
+
+    public function verifyAndFetchProfile(?string $accessToken = null): array
+    {
+        $settings = $this->getRawSettings();
+        $token = trim((string) ($accessToken ?: $settings['access_token']));
+
+        if ($token === '') {
+            return ['ok' => false, 'error' => 'No LinkedIn access token configured.'];
+        }
+
+        try {
+            $response = Http::withToken($token)
+                ->timeout(15)
+                ->acceptJson()
+                ->get('https://api.linkedin.com/v2/userinfo');
+
+            if (!$response->successful()) {
+                return [
+                    'ok' => false,
+                    'error' => 'LinkedIn API error (' . $response->status() . '): ' . ($response->json('message') ?? $response->body()),
+                ];
+            }
+
+            $data = $response->json();
+            $sub = $data['sub'] ?? null;
+
+            if (!$sub) {
+                return ['ok' => false, 'error' => 'LinkedIn userinfo response did not include a sub ID. Ensure openid and profile scopes are granted.'];
+            }
+
+            $personUrn = str_starts_with($sub, 'urn:li:person:') ? $sub : "urn:li:person:{$sub}";
+            $name = $data['name'] ?? trim(($data['given_name'] ?? '') . ' ' . ($data['family_name'] ?? ''));
+
+            $this->saveSettings([
+                'access_token' => $token,
+                'person_urn' => $personUrn,
+                'profile_name' => $name,
+                'profile_email' => $data['email'] ?? '',
+            ]);
+
+            return [
+                'ok' => true,
+                'person_urn' => $personUrn,
+                'name' => $name,
+                'email' => $data['email'] ?? '',
+            ];
+        } catch (\Throwable $e) {
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    public function generateAiPost(?string $topic = null, ?string $tone = null): array
+    {
+        $settings = $this->getRawSettings();
+        $apiKey = config('services.gemini.key');
+
+        if (!$apiKey) {
+            return ['ok' => false, 'error' => 'GEMINI_API_KEY is not configured on the server.'];
+        }
+
+        $chosenTopic = trim((string) $topic);
+        if ($chosenTopic === '') {
+            $topics = array_values(array_filter(array_map('trim', preg_split('/[\r\n,]+/', (string) $settings['default_topics']))));
+            $chosenTopic = !empty($topics)
+                ? $topics[array_rand($topics)]
+                : 'Building scalable web platforms and AI automation for modern businesses';
+        }
+
+        $chosenTone = trim((string) ($tone ?: $settings['tone']));
+
+        $prompt = <<<PROMPT
+Write a high-engaging LinkedIn post for Verse Next (a software engineering, AI agents, web & mobile development, and technical SEO agency).
+
+Topic: {$chosenTopic}
+Tone: {$chosenTone}
+
+Rules:
+- Start with a strong, curiosity-driven 1-2 line hook.
+- Use short, scannable paragraphs with line breaks.
+- Share 1-2 concrete, practical insights (no generic fluff).
+- End with an engaging question or subtle call-to-action.
+- Include 3 to 5 relevant hashtags at the bottom.
+- Plain text ONLY (do NOT use Markdown syntax like **bold** or *italic* or # headings, because LinkedIn does not render Markdown).
+- Keep total length under 1,600 characters.
+- Return ONLY the final LinkedIn post text, with no intro or explanation.
+PROMPT;
+
+        $models = array_unique(array_filter([
+            config('services.gemini.model', 'gemini-2.5-flash'),
+            'gemini-2.5-flash',
+            'gemini-2.0-flash',
+        ]));
+
+        foreach ($models as $model) {
+            try {
+                $response = Http::timeout(25)
+                    ->acceptJson()
+                    ->post(
+                        "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}",
+                        [
+                            'contents' => [
+                                ['parts' => [['text' => $prompt]]],
+                            ],
+                            'generationConfig' => [
+                                'temperature' => 0.75,
+                                'maxOutputTokens' => 700,
+                            ],
+                        ]
+                    );
+
+                if ($response->successful()) {
+                    $text = trim((string) data_get($response->json(), 'candidates.0.content.parts.0.text', ''));
+                    if ($text !== '') {
+                        return [
+                            'ok' => true,
+                            'topic' => $chosenTopic,
+                            'content' => $text,
+                            'model' => $model,
+                        ];
+                    }
+                }
+            } catch (\Throwable $e) {
+                Log::warning("LinkedIn AI generation failed on {$model}: " . $e->getMessage());
+            }
+        }
+
+        return ['ok' => false, 'error' => 'Failed to generate post content from Gemini API.'];
+    }
+
+    public function publishPost(LinkedInPost $post): array
+    {
+        $settings = $this->getRawSettings();
+        $token = trim((string) ($settings['access_token'] ?? ''));
+        $personUrn = trim((string) ($settings['person_urn'] ?? ''));
+
+        if ($token === '' || $personUrn === '') {
+            $msg = 'LinkedIn access token or Person URN is missing.';
+            $post->update(['status' => 'failed', 'error_message' => $msg]);
+            return ['ok' => false, 'error' => $msg, 'post' => $post->fresh()];
+        }
+
+        $apiVersion = (string) config('services.linkedin.api_version', '202502');
+
+        try {
+            $response = Http::withToken($token)
+                ->timeout(20)
+                ->withHeaders([
+                    'X-Restli-Protocol-Version' => '2.0.0',
+                    'Linkedin-Version' => $apiVersion,
+                ])
+                ->acceptJson()
+                ->post('https://api.linkedin.com/rest/posts', [
+                    'author' => $personUrn,
+                    'commentary' => $post->content,
+                    'visibility' => 'PUBLIC',
+                    'distribution' => [
+                        'feedDistribution' => 'MAIN_FEED',
+                        'targetEntities' => [],
+                        'thirdPartyDistributionChannels' => [],
+                    ],
+                    'lifecycleState' => 'PUBLISHED',
+                    'isReshareDisabledByAuthor' => false,
+                ]);
+
+            if ($response->successful()) {
+                $urn = $response->header('x-restli-id') ?: $response->header('X-RestLi-Id');
+                $post->update([
+                    'status' => 'published',
+                    'published_at' => now(),
+                    'linkedin_post_urn' => $urn,
+                    'error_message' => null,
+                ]);
+
+                return ['ok' => true, 'post' => $post->fresh()];
+            }
+
+            $errorMsg = 'LinkedIn API (' . $response->status() . '): ' . ($response->json('message') ?? $response->body());
+            $post->update([
+                'status' => 'failed',
+                'error_message' => Str::limit($errorMsg, 1000),
+            ]);
+
+            Log::warning('LinkedIn post publish failed', ['post_id' => $post->id, 'error' => $errorMsg]);
+
+            return ['ok' => false, 'error' => $errorMsg, 'post' => $post->fresh()];
+        } catch (\Throwable $e) {
+            $post->update([
+                'status' => 'failed',
+                'error_message' => Str::limit($e->getMessage(), 1000),
+            ]);
+
+            return ['ok' => false, 'error' => $e->getMessage(), 'post' => $post->fresh()];
+        }
+    }
+
+    public function runDueAutomation(): array
+    {
+        $summary = [
+            'scheduled_processed' => 0,
+            'daily_auto_posted' => false,
+            'errors' => [],
+        ];
+
+        // 1. Publish any due manually-scheduled posts
+        $duePosts = LinkedInPost::where('status', 'scheduled')
+            ->whereNotNull('scheduled_for')
+            ->where('scheduled_for', '<=', now())
+            ->orderBy('scheduled_for')
+            ->get();
+
+        foreach ($duePosts as $post) {
+            $result = $this->publishPost($post);
+            $summary['scheduled_processed']++;
+            if (!$result['ok']) {
+                $summary['errors'][] = "Scheduled post #{$post->id}: " . $result['error'];
+            }
+        }
+
+        // 2. Check daily AI auto-pilot
+        $settings = $this->getRawSettings();
+        if (!($settings['auto_post_enabled'] ?? false)) {
+            return $summary;
+        }
+
+        $tz = $settings['timezone'] ?: 'Asia/Karachi';
+        $nowInTz = Carbon::now($tz);
+        $todayStr = $nowInTz->toDateString();
+
+        if (($settings['last_auto_posted_date'] ?? null) === $todayStr) {
+            return $summary;
+        }
+
+        $targetTime = $settings['daily_post_time'] ?: '09:00';
+        if ($nowInTz->format('H:i') < $targetTime) {
+            return $summary;
+        }
+
+        // Mark today as attempted before publishing to avoid duplicate runs on retry
+        $this->saveSettings(['last_auto_posted_date' => $todayStr]);
+
+        $generated = $this->generateAiPost();
+        if (!$generated['ok']) {
+            $summary['errors'][] = 'Daily AI generation failed: ' . $generated['error'];
+            return $summary;
+        }
+
+        $post = LinkedInPost::create([
+            'topic' => $generated['topic'],
+            'content' => $generated['content'],
+            'status' => 'draft',
+            'is_ai_generated' => true,
+        ]);
+
+        $published = $this->publishPost($post);
+        $summary['daily_auto_posted'] = $published['ok'];
+        if (!$published['ok']) {
+            $summary['errors'][] = 'Daily auto-post publish failed: ' . $published['error'];
+        }
+
+        return $summary;
+    }
+}

@@ -48,4 +48,12 @@ return [
         'admin_phone' => env('ADMIN_WHATSAPP_NUMBER', '923365968297'),
     ],
 
+    'linkedin' => [
+        'client_id' => env('LINKEDIN_CLIENT_ID'),
+        'client_secret' => env('LINKEDIN_CLIENT_SECRET'),
+        'redirect_uri' => env('LINKEDIN_REDIRECT_URI'),
+        'api_version' => env('LINKEDIN_API_VERSION', '202502'),
+        'cron_secret' => env('LINKEDIN_CRON_SECRET'),
+    ],
+
 ];

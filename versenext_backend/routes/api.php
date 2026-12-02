@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\Admin\AdminInquiryController;
+use App\Http\Controllers\Api\Admin\AdminLinkedInController;
 use App\Http\Controllers\Api\Admin\AdminPlatformController;
 use App\Http\Controllers\Api\ArticleController;
 use App\Http\Controllers\Api\ChatbotController;
@@ -102,4 +103,16 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
 
     Route::get('/site-settings', [AdminPlatformController::class, 'settings']);
     Route::post('/site-settings', [AdminPlatformController::class, 'upsertSetting']);
+
+    Route::get('/linkedin', [AdminLinkedInController::class, 'index']);
+    Route::get('/linkedin/oauth-url', [AdminLinkedInController::class, 'oauthUrl']);
+    Route::post('/linkedin/settings', [AdminLinkedInController::class, 'saveSettings']);
+    Route::post('/linkedin/test-connection', [AdminLinkedInController::class, 'testConnection']);
+    Route::post('/linkedin/generate', [AdminLinkedInController::class, 'generateAi']);
+    Route::post('/linkedin/posts', [AdminLinkedInController::class, 'storePost']);
+    Route::post('/linkedin/posts/{post}/publish', [AdminLinkedInController::class, 'publishPost']);
+    Route::delete('/linkedin/posts/{post}', [AdminLinkedInController::class, 'destroyPost']);
 });
+
+Route::get('/linkedin/oauth/callback', [AdminLinkedInController::class, 'oauthCallback']);
+Route::get('/cron/linkedin', [AdminLinkedInController::class, 'runCron']);

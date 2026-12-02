@@ -8,6 +8,7 @@ import {
   Edit3,
   FileText,
   Inbox,
+  Linkedin,
   Lock,
   LogOut,
   Mail,
@@ -19,6 +20,7 @@ import {
   Trash2,
   User,
 } from "lucide-react";
+import AdminLinkedInPanel from "../../Components/AdminLinkedInPanel";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "https://api.versenext.com/api";
 
@@ -516,6 +518,7 @@ export default function AdminPage() {
           {[
             ["dashboard", "Leads Dashboard", BarChart3],
             ["articles", "Articles & Blogs", FileText],
+            ["linkedin", "LinkedIn Auto-Pilot", Linkedin],
           ].map(([id, label, Icon]) => (
             <button
               key={id}
@@ -531,7 +534,14 @@ export default function AdminPage() {
           ))}
         </div>
 
-        {activePanel === "articles" ? (
+        {activePanel === "linkedin" ? (
+          <AdminLinkedInPanel
+            apiBase={API_BASE}
+            headers={headers}
+            onNotify={(msg) => setSuccessMessage(msg)}
+            onError={(msg) => setError(msg)}
+          />
+        ) : activePanel === "articles" ? (
           <div className="grid gap-8 xl:grid-cols-[1.1fr_0.9fr]">
             <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
