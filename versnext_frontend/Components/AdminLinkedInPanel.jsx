@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  ImagePlus,
   KeyRound,
   Linkedin,
   Play,
@@ -15,6 +16,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  X,
   XCircle,
 } from "lucide-react";
 
@@ -84,6 +86,20 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
   const [content, setContent] = useState("");
   const [scheduledFor, setScheduledFor] = useState("");
   const [isAiGenerated, setIsAiGenerated] = useState(false);
+  const [imageFile, setImageFile] = useState(null);
+  const [imagePreview, setImagePreview] = useState("");
+
+  const handleImageChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImageFile(file);
+    setImagePreview(URL.createObjectURL(file));
+  };
+
+  const clearImage = () => {
+    setImageFile(null);
+    setImagePreview("");
+  };
 
   const loadLinkedInData = async () => {
     setLoading(true);
@@ -215,30 +231,39 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
 
   const handleSubmitPost = async (action) => {
     if (!content.trim()) {
-      onError?.("Please write or generate post content first.");
+      showError("Please write or generate post content first.");
       return;
     }
     if (action === "schedule" && !scheduledFor) {
-      onError?.("Please choose a date & time to schedule the post.");
+      showError("Please choose a date & time to schedule the post.");
       return;
     }
 
     setSubmittingPost(true);
-    onError?.("");
-    onNotify?.("");
+    showError("");
+    showSuccess("");
 
     try {
+      const formData = new FormData();
+      if (topic.trim()) formData.append("topic", topic.trim());
+      formData.append("content", content.trim());
+      formData.append("action", action);
+      if (action === "schedule" && scheduledFor) {
+        formData.append("scheduled_for", scheduledFor);
+      }
+      if (settings.timezone) formData.append("timezone", settings.timezone);
+      formData.append("is_ai_generated", isAiGenerated ? "1" : "0");
+      if (imageFile) {
+        formData.append("image", imageFile);
+      }
+
+      const multipartHeaders = { ...headers };
+      delete multipartHeaders["Content-Type"];
+
       const res = await fetch(`${apiBase}/admin/linkedin/posts`, {
         method: "POST",
-        headers,
-        body: JSON.stringify({
-          topic: topic.trim() || null,
-          content: content.trim(),
-          action,
-          scheduled_for: action === "schedule" ? scheduledFor : null,
-          timezone: settings.timezone,
-          is_ai_generated: isAiGenerated,
-        }),
+        headers: multipartHeaders,
+        body: formData,
       });
       const payload = await res.json();
       if (!res.ok || !payload.status) {
@@ -250,10 +275,11 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
       setContent("");
       setScheduledFor("");
       setIsAiGenerated(false);
-      onNotify?.(payload.message);
+      clearImage();
+      showSuccess(payload.message);
       await loadLinkedInData();
     } catch (err) {
-      onError?.(err.message);
+      showError(err.message);
     } finally {
       setSubmittingPost(false);
     }
@@ -548,12 +574,47 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
                 <span className={content.length > 2800 ? "text-red-600" : "text-slate-400"}>{content.length} / 3000</span>
               </div>
               <textarea
-                rows={10}
+                rows={9}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 placeholder="Write your LinkedIn post here or click 'Generate with AI'..."
                 className="w-full rounded-2xl border border-slate-200 p-4 text-sm leading-6 outline-none focus:border-[#4d61b7]"
               />
+            </div>
+
+            {/* Image Upload & Preview */}
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                <ImagePlus size={14} /> Attach Image / Screenshot (Optional)
+              </label>
+              {imagePreview ? (
+                <div className="relative inline-block rounded-2xl border border-slate-200 bg-slate-50 p-2">
+                  <img
+                    src={imagePreview}
+                    alt="LinkedIn post attachment preview"
+                    className="max-h-48 rounded-xl object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={clearImage}
+                    className="absolute -right-2 -top-2 rounded-full bg-red-600 p-1 text-white shadow hover:bg-red-700"
+                    title="Remove image"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ) : (
+                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-slate-300 bg-slate-50/60 px-4 py-3 text-xs font-semibold text-slate-600 transition hover:border-[#4d61b7] hover:bg-[#eef1ff]/40">
+                  <ImagePlus size={16} className="text-[#4d61b7]" />
+                  <span>Click to upload screenshot or image (PNG, JPG, WebP — max 8MB)</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handleImageChange}
+                    className="hidden"
+                  />
+                </label>
+              )}
             </div>
 
             <div className="grid gap-3 sm:grid-cols-[1fr_auto] items-end pt-1">
@@ -662,6 +723,16 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
                 </div>
 
                 <p className="whitespace-pre-line text-sm text-slate-700 line-clamp-4">{post.content}</p>
+
+                {post.image_url && (
+                  <div className="mt-3">
+                    <img
+                      src={post.image_url}
+                      alt="Attached post media"
+                      className="max-h-40 rounded-xl border border-slate-200 object-contain"
+                    />
+                  </div>
+                )}
 
                 <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-slate-500">
                   {post.scheduled_for && <span>Scheduled: {new Date(post.scheduled_for).toLocaleString()}</span>}

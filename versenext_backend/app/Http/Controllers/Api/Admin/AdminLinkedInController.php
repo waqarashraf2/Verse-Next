@@ -9,6 +9,7 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class AdminLinkedInController extends Controller
@@ -136,6 +137,7 @@ class AdminLinkedInController extends Controller
             'scheduled_for' => ['nullable', 'date'],
             'timezone' => ['nullable', 'string', 'max:64'],
             'is_ai_generated' => ['nullable', 'boolean'],
+            'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp,gif', 'max:8192'],
         ]);
 
         $scheduledForUtc = null;
@@ -150,12 +152,18 @@ class AdminLinkedInController extends Controller
             $scheduledForUtc = Carbon::parse($validated['scheduled_for'], $tz)->utc();
         }
 
+        $imagePath = null;
+        if ($request->hasFile('image')) {
+            $imagePath = $request->file('image')->store('linkedin-posts', 'public');
+        }
+
         $post = LinkedInPost::create([
             'topic' => $validated['topic'] ?? null,
             'content' => $validated['content'],
+            'image_path' => $imagePath,
             'status' => $validated['action'] === 'schedule' ? 'scheduled' : 'draft',
             'scheduled_for' => $scheduledForUtc,
-            'is_ai_generated' => (bool) ($validated['is_ai_generated'] ?? false),
+            'is_ai_generated' => filter_var($validated['is_ai_generated'] ?? false, FILTER_VALIDATE_BOOLEAN),
         ]);
 
         if ($validated['action'] === 'publish_now') {
@@ -203,6 +211,10 @@ class AdminLinkedInController extends Controller
 
     public function destroyPost(LinkedInPost $post)
     {
+        if ($post->image_path && Storage::disk('public')->exists($post->image_path)) {
+            Storage::disk('public')->delete($post->image_path);
+        }
+
         $post->delete();
 
         return response()->json([

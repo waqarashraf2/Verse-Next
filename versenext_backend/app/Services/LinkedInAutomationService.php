@@ -7,6 +7,7 @@ use App\Models\SiteSetting;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class LinkedInAutomationService
@@ -260,6 +261,55 @@ PROMPT;
         ])));
 
         try {
+            $imageUrn = $post->linkedin_image_urn;
+
+            if ($post->image_path && !$imageUrn) {
+                if (!Storage::disk('public')->exists($post->image_path)) {
+                    $msg = 'Attached image file was not found on the server.';
+                    $post->update(['status' => 'failed', 'error_message' => $msg]);
+                    return ['ok' => false, 'error' => $msg, 'post' => $post->fresh()];
+                }
+
+                $upload = $this->uploadImage(
+                    $token,
+                    $personUrn,
+                    Storage::disk('public')->path($post->image_path),
+                    $versionsToTry
+                );
+
+                if (!$upload['ok']) {
+                    $post->update([
+                        'status' => 'failed',
+                        'error_message' => Str::limit($upload['error'], 1000),
+                    ]);
+                    return ['ok' => false, 'error' => $upload['error'], 'post' => $post->fresh()];
+                }
+
+                $imageUrn = $upload['image_urn'];
+                $post->update(['linkedin_image_urn' => $imageUrn]);
+            }
+
+            $postBody = [
+                'author' => $personUrn,
+                'commentary' => $post->content,
+                'visibility' => 'PUBLIC',
+                'distribution' => [
+                    'feedDistribution' => 'MAIN_FEED',
+                    'targetEntities' => [],
+                    'thirdPartyDistributionChannels' => [],
+                ],
+                'lifecycleState' => 'PUBLISHED',
+                'isReshareDisabledByAuthor' => false,
+            ];
+
+            if ($imageUrn) {
+                $postBody['content'] = [
+                    'media' => [
+                        'id' => $imageUrn,
+                    ],
+                ];
+            }
+
             $lastError = 'Unknown LinkedIn API error.';
 
             foreach ($versionsToTry as $apiVersion) {
@@ -270,18 +320,7 @@ PROMPT;
                         'Linkedin-Version' => $apiVersion,
                     ])
                     ->acceptJson()
-                    ->post('https://api.linkedin.com/rest/posts', [
-                        'author' => $personUrn,
-                        'commentary' => $post->content,
-                        'visibility' => 'PUBLIC',
-                        'distribution' => [
-                            'feedDistribution' => 'MAIN_FEED',
-                            'targetEntities' => [],
-                            'thirdPartyDistributionChannels' => [],
-                        ],
-                        'lifecycleState' => 'PUBLISHED',
-                        'isReshareDisabledByAuthor' => false,
-                    ]);
+                    ->post('https://api.linkedin.com/rest/posts', $postBody);
 
                 if ($response->successful()) {
                     $urn = $response->header('x-restli-id') ?: $response->header('X-RestLi-Id');
@@ -386,5 +425,66 @@ PROMPT;
         }
 
         return $summary;
+    }
+
+    private function uploadImage(string $token, string $personUrn, string $absolutePath, array $versionsToTry): array
+    {
+        $lastError = 'Unknown LinkedIn image upload error.';
+        $uploadUrl = null;
+        $imageUrn = null;
+
+        foreach ($versionsToTry as $apiVersion) {
+            $initResponse = Http::withToken($token)
+                ->timeout(20)
+                ->withHeaders([
+                    'X-Restli-Protocol-Version' => '2.0.0',
+                    'Linkedin-Version' => $apiVersion,
+                ])
+                ->acceptJson()
+                ->post('https://api.linkedin.com/rest/images?action=initializeUpload', [
+                    'initializeUploadRequest' => [
+                        'owner' => $personUrn,
+                    ],
+                ]);
+
+            if ($initResponse->successful()) {
+                $uploadUrl = data_get($initResponse->json(), 'value.uploadUrl');
+                $imageUrn = data_get($initResponse->json(), 'value.image');
+                break;
+            }
+
+            $lastError = 'LinkedIn Image Init (' . $initResponse->status() . '): ' . ($initResponse->json('message') ?? $initResponse->body());
+            if ($initResponse->status() !== 426) {
+                return ['ok' => false, 'error' => $lastError];
+            }
+        }
+
+        if (!$uploadUrl || !$imageUrn) {
+            return ['ok' => false, 'error' => $lastError];
+        }
+
+        $binary = @file_get_contents($absolutePath);
+        if ($binary === false) {
+            return ['ok' => false, 'error' => 'Could not read image file for LinkedIn upload.'];
+        }
+
+        $mimeType = mime_content_type($absolutePath) ?: 'image/png';
+
+        $putResponse = Http::withToken($token)
+            ->timeout(45)
+            ->withBody($binary, $mimeType)
+            ->put($uploadUrl);
+
+        if (!$putResponse->successful()) {
+            return [
+                'ok' => false,
+                'error' => 'LinkedIn Image Binary Upload (' . $putResponse->status() . '): ' . $putResponse->body(),
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'image_urn' => $imageUrn,
+        ];
     }
 }
