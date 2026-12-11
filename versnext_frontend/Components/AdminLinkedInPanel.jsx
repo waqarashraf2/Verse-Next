@@ -47,6 +47,20 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
   const [savingSettings, setSavingSettings] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [submittingPost, setSubmittingPost] = useState(false);
+  const [localError, setLocalError] = useState("");
+  const [localSuccess, setLocalSuccess] = useState("");
+
+  const showError = (msg) => {
+    setLocalError(msg || "");
+    if (msg) setLocalSuccess("");
+    onError?.(msg || "");
+  };
+
+  const showSuccess = (msg) => {
+    setLocalSuccess(msg || "");
+    if (msg) setLocalError("");
+    onNotify?.(msg || "");
+  };
 
   const [settings, setSettings] = useState({
     has_token: false,
@@ -91,10 +105,10 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("linkedin") === "connected") {
-      onNotify?.("LinkedIn connected via OAuth! Your access token & Person URN are saved.");
+      showSuccess("LinkedIn connected via OAuth! Your access token & Person URN are saved.");
       window.history.replaceState({}, "", window.location.pathname);
     } else if (params.get("linkedin_error")) {
-      onError?.(params.get("linkedin_error"));
+      showError(params.get("linkedin_error"));
       window.history.replaceState({}, "", window.location.pathname);
     }
     loadLinkedInData();
@@ -111,15 +125,15 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
       }
       window.location.href = payload.data.url;
     } catch (err) {
-      onError?.(err.message);
+      showError(err.message);
     }
   };
 
   const handleSaveSettings = async (e) => {
     e.preventDefault();
     setSavingSettings(true);
-    onError?.("");
-    onNotify?.("");
+    showError("");
+    showSuccess("");
 
     try {
       const res = await fetch(`${apiBase}/admin/linkedin/settings`, {
@@ -142,9 +156,9 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
       }
       setSettings(payload.data.settings);
       setAccessTokenInput("");
-      onNotify?.(payload.message || "LinkedIn settings saved.");
+      showSuccess(payload.message || "LinkedIn settings saved.");
     } catch (err) {
-      onError?.(err.message);
+      showError(err.message);
     } finally {
       setSavingSettings(false);
     }
@@ -152,8 +166,8 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
 
   const handleTestConnection = async () => {
     setSavingSettings(true);
-    onError?.("");
-    onNotify?.("");
+    showError("");
+    showSuccess("");
     try {
       const res = await fetch(`${apiBase}/admin/linkedin/test-connection`, {
         method: "POST",
@@ -164,9 +178,9 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
         throw new Error(payload.message || "LinkedIn connection test failed.");
       }
       setSettings(payload.data.settings);
-      onNotify?.(payload.message);
+      showSuccess(payload.message);
     } catch (err) {
-      onError?.(err.message);
+      showError(err.message);
     } finally {
       setSavingSettings(false);
     }
@@ -174,7 +188,7 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
 
   const handleGenerateAi = async () => {
     setGenerating(true);
-    onError?.("");
+    showError("");
     try {
       const res = await fetch(`${apiBase}/admin/linkedin/generate`, {
         method: "POST",
@@ -191,9 +205,9 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
       setTopic(payload.data.topic || topic);
       setContent(payload.data.content || "");
       setIsAiGenerated(true);
-      onNotify?.(`AI draft generated using ${payload.data.model}. Review or publish below!`);
+      showSuccess(`AI draft generated using ${payload.data.model}. Review or publish below!`);
     } catch (err) {
-      onError?.(err.message);
+      showError(err.message);
     } finally {
       setGenerating(false);
     }
@@ -294,6 +308,16 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
 
   return (
     <div className="space-y-8">
+      {localError && (
+        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
+          {localError}
+        </div>
+      )}
+      {localSuccess && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
+          {localSuccess}
+        </div>
+      )}
       <div className="grid gap-8 xl:grid-cols-[1fr_1.1fr]">
         {/* Left Column: API Credentials & Daily Auto-Pilot Settings */}
         <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -322,34 +346,44 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
           </div>
 
           <form onSubmit={handleSaveSettings} className="space-y-4">
-            <div>
-              <label className="mb-1 flex items-center justify-between text-xs font-semibold text-slate-700">
-                <span className="inline-flex items-center gap-1">
-                  <KeyRound size={13} /> LinkedIn OAuth Access Token
+            {!settings.has_token && (
+              <div className="rounded-2xl border border-[#0a66c2]/20 bg-[#0a66c2]/5 p-3.5 text-xs text-slate-700">
+                <div className="font-semibold text-[#071633] mb-1">One-time LinkedIn Account Authorization</div>
+                Your server&apos;s <span className="font-mono">Client ID</span> &amp; <span className="font-mono">Secret</span> identify the app. Click <strong>Connect with LinkedIn</strong> below to authorize your profile once.
+              </div>
+            )}
+
+            <details className="rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5">
+              <summary className="cursor-pointer text-xs font-semibold text-slate-700 flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5">
+                  <KeyRound size={13} /> Manual Access Token / Person URN (Optional)
                 </span>
                 {settings.has_token && (
                   <span className="font-mono text-[11px] text-emerald-700">Saved ({settings.masked_token})</span>
                 )}
-              </label>
-              <input
-                type="password"
-                value={accessTokenInput}
-                onChange={(e) => setAccessTokenInput(e.target.value)}
-                placeholder={settings.has_token ? "Leave blank to keep existing token, or paste new token" : "Paste your LinkedIn OAuth 2.0 Access Token"}
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-[#4d61b7]"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">Person URN (auto-detected on save)</label>
-              <input
-                type="text"
-                value={settings.person_urn || ""}
-                onChange={(e) => setSettings((s) => ({ ...s, person_urn: e.target.value }))}
-                placeholder="urn:li:person:XXXXXXXX"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-xs text-slate-700 outline-none focus:border-[#4d61b7]"
-              />
-            </div>
+              </summary>
+              <div className="mt-3 space-y-3">
+                <div>
+                  <input
+                    type="password"
+                    value={accessTokenInput}
+                    onChange={(e) => setAccessTokenInput(e.target.value)}
+                    placeholder={settings.has_token ? "Leave blank to keep existing token, or paste new token" : "Paste LinkedIn OAuth 2.0 Access Token"}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#4d61b7]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">Person URN (auto-detected on connect/save)</label>
+                  <input
+                    type="text"
+                    value={settings.person_urn || ""}
+                    onChange={(e) => setSettings((s) => ({ ...s, person_urn: e.target.value }))}
+                    placeholder="urn:li:person:XXXXXXXX"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-700 outline-none focus:border-[#4d61b7]"
+                  />
+                </div>
+              </div>
+            </details>
 
             <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
               <label className="flex items-center justify-between cursor-pointer">

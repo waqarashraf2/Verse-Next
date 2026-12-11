@@ -35,8 +35,16 @@ class LinkedInAutomationService
         ];
 
         $stored = is_array($setting?->value) ? $setting->value : [];
+        $merged = array_merge($defaults, $stored);
 
-        return array_merge($defaults, $stored);
+        if (empty($merged['access_token']) && config('services.linkedin.access_token')) {
+            $merged['access_token'] = (string) config('services.linkedin.access_token');
+        }
+        if (empty($merged['person_urn']) && config('services.linkedin.person_urn')) {
+            $merged['person_urn'] = (string) config('services.linkedin.person_urn');
+        }
+
+        return $merged;
     }
 
     public function getPublicAdminSettings(): array
@@ -166,20 +174,35 @@ Rules:
 PROMPT;
 
         $models = array_unique(array_filter([
-            config('services.gemini.model', 'gemini-2.5-flash'),
+            config('services.gemini.model', 'gemini-3.6-flash'),
+            'gemini-3.5-flash-lite',
+            'gemini-flash-lite-latest',
             'gemini-2.5-flash',
-            'gemini-2.0-flash',
         ]));
+
+        $lastError = 'Unknown Gemini error.';
 
         foreach ($models as $model) {
             try {
                 $response = Http::timeout(25)
+                    ->withOptions([
+                        'curl' => [
+                            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+                        ],
+                    ])
+                    ->withHeaders([
+                        'Content-Type' => 'application/json',
+                        'x-goog-api-key' => $apiKey,
+                    ])
                     ->acceptJson()
                     ->post(
-                        "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}",
+                        "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent",
                         [
                             'contents' => [
-                                ['parts' => [['text' => $prompt]]],
+                                [
+                                    'role' => 'user',
+                                    'parts' => [['text' => $prompt]],
+                                ],
                             ],
                             'generationConfig' => [
                                 'temperature' => 0.75,
@@ -198,13 +221,22 @@ PROMPT;
                             'model' => $model,
                         ];
                     }
+                    $lastError = "Empty response from {$model}.";
+                } else {
+                    $lastError = "Model {$model} returned HTTP {$response->status()}: " . ($response->json('error.message') ?? $response->body());
+                    Log::warning('LinkedIn AI generation failed on model.', [
+                        'model' => $model,
+                        'status' => $response->status(),
+                        'error' => $lastError,
+                    ]);
                 }
             } catch (\Throwable $e) {
+                $lastError = "Model {$model} exception: " . $e->getMessage();
                 Log::warning("LinkedIn AI generation failed on {$model}: " . $e->getMessage());
             }
         }
 
-        return ['ok' => false, 'error' => 'Failed to generate post content from Gemini API.'];
+        return ['ok' => false, 'error' => 'Failed to generate post content: ' . Str::limit($lastError, 240)];
     }
 
     public function publishPost(LinkedInPost $post): array

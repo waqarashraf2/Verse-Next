@@ -52,6 +52,8 @@ return [
         'client_id' => env('LINKEDIN_CLIENT_ID'),
         'client_secret' => env('LINKEDIN_CLIENT_SECRET'),
         'redirect_uri' => env('LINKEDIN_REDIRECT_URI'),
+        'access_token' => env('LINKEDIN_ACCESS_TOKEN'),
+        'person_urn' => env('LINKEDIN_PERSON_URN'),
         'api_version' => env('LINKEDIN_API_VERSION', '202502'),
         'cron_secret' => env('LINKEDIN_CRON_SECRET'),
     ],
