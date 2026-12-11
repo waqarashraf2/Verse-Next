@@ -251,50 +251,66 @@ PROMPT;
             return ['ok' => false, 'error' => $msg, 'post' => $post->fresh()];
         }
 
-        $apiVersion = (string) config('services.linkedin.api_version', '202502');
+        $configuredVersion = (string) config('services.linkedin.api_version', '');
+        $versionsToTry = array_values(array_unique(array_filter([
+            now()->subMonth()->format('Ym'),
+            now()->subMonths(2)->format('Ym'),
+            now()->format('Ym'),
+            $configuredVersion,
+        ])));
 
         try {
-            $response = Http::withToken($token)
-                ->timeout(20)
-                ->withHeaders([
-                    'X-Restli-Protocol-Version' => '2.0.0',
-                    'Linkedin-Version' => $apiVersion,
-                ])
-                ->acceptJson()
-                ->post('https://api.linkedin.com/rest/posts', [
-                    'author' => $personUrn,
-                    'commentary' => $post->content,
-                    'visibility' => 'PUBLIC',
-                    'distribution' => [
-                        'feedDistribution' => 'MAIN_FEED',
-                        'targetEntities' => [],
-                        'thirdPartyDistributionChannels' => [],
-                    ],
-                    'lifecycleState' => 'PUBLISHED',
-                    'isReshareDisabledByAuthor' => false,
-                ]);
+            $lastError = 'Unknown LinkedIn API error.';
 
-            if ($response->successful()) {
-                $urn = $response->header('x-restli-id') ?: $response->header('X-RestLi-Id');
-                $post->update([
-                    'status' => 'published',
-                    'published_at' => now(),
-                    'linkedin_post_urn' => $urn,
-                    'error_message' => null,
-                ]);
+            foreach ($versionsToTry as $apiVersion) {
+                $response = Http::withToken($token)
+                    ->timeout(20)
+                    ->withHeaders([
+                        'X-Restli-Protocol-Version' => '2.0.0',
+                        'Linkedin-Version' => $apiVersion,
+                    ])
+                    ->acceptJson()
+                    ->post('https://api.linkedin.com/rest/posts', [
+                        'author' => $personUrn,
+                        'commentary' => $post->content,
+                        'visibility' => 'PUBLIC',
+                        'distribution' => [
+                            'feedDistribution' => 'MAIN_FEED',
+                            'targetEntities' => [],
+                            'thirdPartyDistributionChannels' => [],
+                        ],
+                        'lifecycleState' => 'PUBLISHED',
+                        'isReshareDisabledByAuthor' => false,
+                    ]);
 
-                return ['ok' => true, 'post' => $post->fresh()];
+                if ($response->successful()) {
+                    $urn = $response->header('x-restli-id') ?: $response->header('X-RestLi-Id');
+                    $post->update([
+                        'status' => 'published',
+                        'published_at' => now(),
+                        'linkedin_post_urn' => $urn,
+                        'error_message' => null,
+                    ]);
+
+                    return ['ok' => true, 'post' => $post->fresh()];
+                }
+
+                $lastError = 'LinkedIn API (' . $response->status() . '): ' . ($response->json('message') ?? $response->body());
+
+                // Only retry other versions on 426 (version not active)
+                if ($response->status() !== 426) {
+                    break;
+                }
             }
 
-            $errorMsg = 'LinkedIn API (' . $response->status() . '): ' . ($response->json('message') ?? $response->body());
             $post->update([
                 'status' => 'failed',
-                'error_message' => Str::limit($errorMsg, 1000),
+                'error_message' => Str::limit($lastError, 1000),
             ]);
 
-            Log::warning('LinkedIn post publish failed', ['post_id' => $post->id, 'error' => $errorMsg]);
+            Log::warning('LinkedIn post publish failed', ['post_id' => $post->id, 'error' => $lastError]);
 
-            return ['ok' => false, 'error' => $errorMsg, 'post' => $post->fresh()];
+            return ['ok' => false, 'error' => $lastError, 'post' => $post->fresh()];
         } catch (\Throwable $e) {
             $post->update([
                 'status' => 'failed',
