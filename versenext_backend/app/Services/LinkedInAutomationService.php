@@ -261,32 +261,70 @@ PROMPT;
         ])));
 
         try {
-            $imageUrn = $post->linkedin_image_urn;
+            $mediaPaths = is_array($post->media_paths) && !empty($post->media_paths)
+                ? $post->media_paths
+                : ($post->image_path ? [$post->image_path] : []);
 
-            if ($post->image_path && !$imageUrn) {
-                if (!Storage::disk('public')->exists($post->image_path)) {
-                    $msg = 'Attached image file was not found on the server.';
-                    $post->update(['status' => 'failed', 'error_message' => $msg]);
-                    return ['ok' => false, 'error' => $msg, 'post' => $post->fresh()];
+            $mediaUrns = is_array($post->linkedin_media_urns) && !empty($post->linkedin_media_urns)
+                ? $post->linkedin_media_urns
+                : ($post->linkedin_image_urn ? [$post->linkedin_image_urn] : []);
+
+            if (!empty($mediaPaths) && empty($mediaUrns)) {
+                if ($post->media_type === 'video') {
+                    $videoPath = $mediaPaths[0];
+                    if (!Storage::disk('public')->exists($videoPath)) {
+                        $msg = 'Attached video file was not found on the server.';
+                        $post->update(['status' => 'failed', 'error_message' => $msg]);
+                        return ['ok' => false, 'error' => $msg, 'post' => $post->fresh()];
+                    }
+
+                    $upload = $this->uploadVideo(
+                        $token,
+                        $personUrn,
+                        Storage::disk('public')->path($videoPath),
+                        $versionsToTry
+                    );
+
+                    if (!$upload['ok']) {
+                        $post->update([
+                            'status' => 'failed',
+                            'error_message' => Str::limit($upload['error'], 1000),
+                        ]);
+                        return ['ok' => false, 'error' => $upload['error'], 'post' => $post->fresh()];
+                    }
+
+                    $mediaUrns = [$upload['video_urn']];
+                } else {
+                    foreach ($mediaPaths as $path) {
+                        if (!Storage::disk('public')->exists($path)) {
+                            $msg = 'Attached image file was not found on the server.';
+                            $post->update(['status' => 'failed', 'error_message' => $msg]);
+                            return ['ok' => false, 'error' => $msg, 'post' => $post->fresh()];
+                        }
+
+                        $upload = $this->uploadImage(
+                            $token,
+                            $personUrn,
+                            Storage::disk('public')->path($path),
+                            $versionsToTry
+                        );
+
+                        if (!$upload['ok']) {
+                            $post->update([
+                                'status' => 'failed',
+                                'error_message' => Str::limit($upload['error'], 1000),
+                            ]);
+                            return ['ok' => false, 'error' => $upload['error'], 'post' => $post->fresh()];
+                        }
+
+                        $mediaUrns[] = $upload['image_urn'];
+                    }
                 }
 
-                $upload = $this->uploadImage(
-                    $token,
-                    $personUrn,
-                    Storage::disk('public')->path($post->image_path),
-                    $versionsToTry
-                );
-
-                if (!$upload['ok']) {
-                    $post->update([
-                        'status' => 'failed',
-                        'error_message' => Str::limit($upload['error'], 1000),
-                    ]);
-                    return ['ok' => false, 'error' => $upload['error'], 'post' => $post->fresh()];
-                }
-
-                $imageUrn = $upload['image_urn'];
-                $post->update(['linkedin_image_urn' => $imageUrn]);
+                $post->update([
+                    'linkedin_media_urns' => $mediaUrns,
+                    'linkedin_image_urn' => $mediaUrns[0] ?? null,
+                ]);
             }
 
             $postBody = [
@@ -302,12 +340,27 @@ PROMPT;
                 'isReshareDisabledByAuthor' => false,
             ];
 
-            if ($imageUrn) {
+            if (count($mediaUrns) > 1) {
                 $postBody['content'] = [
-                    'media' => [
-                        'id' => $imageUrn,
+                    'multiImage' => [
+                        'images' => array_map(fn (string $id) => ['id' => $id], $mediaUrns),
                     ],
                 ];
+            } elseif (count($mediaUrns) === 1) {
+                if ($post->media_type === 'video') {
+                    $postBody['content'] = [
+                        'media' => [
+                            'id' => $mediaUrns[0],
+                            'title' => Str::limit($post->topic ?: 'Verse Next Video', 100),
+                        ],
+                    ];
+                } else {
+                    $postBody['content'] = [
+                        'media' => [
+                            'id' => $mediaUrns[0],
+                        ],
+                    ];
+                }
             }
 
             $lastError = 'Unknown LinkedIn API error.';
@@ -485,6 +538,117 @@ PROMPT;
         return [
             'ok' => true,
             'image_urn' => $imageUrn,
+        ];
+    }
+
+    private function uploadVideo(string $token, string $personUrn, string $absolutePath, array $versionsToTry): array
+    {
+        $fileSize = @filesize($absolutePath);
+        if (!$fileSize) {
+            return ['ok' => false, 'error' => 'Could not determine video file size.'];
+        }
+
+        $lastError = 'Unknown LinkedIn video upload error.';
+        $videoUrn = null;
+        $uploadInstructions = [];
+        $workingVersion = $versionsToTry[0] ?? '202611';
+
+        foreach ($versionsToTry as $apiVersion) {
+            $initResponse = Http::withToken($token)
+                ->timeout(20)
+                ->withHeaders([
+                    'X-Restli-Protocol-Version' => '2.0.0',
+                    'Linkedin-Version' => $apiVersion,
+                ])
+                ->acceptJson()
+                ->post('https://api.linkedin.com/rest/videos?action=initializeUpload', [
+                    'initializeUploadRequest' => [
+                        'owner' => $personUrn,
+                        'fileSizeBytes' => $fileSize,
+                        'uploadCaptions' => false,
+                        'uploadThumbnail' => false,
+                    ],
+                ]);
+
+            if ($initResponse->successful()) {
+                $videoUrn = data_get($initResponse->json(), 'value.video');
+                $uploadInstructions = data_get($initResponse->json(), 'value.uploadInstructions', []);
+                $workingVersion = $apiVersion;
+                break;
+            }
+
+            $lastError = 'LinkedIn Video Init (' . $initResponse->status() . '): ' . ($initResponse->json('message') ?? $initResponse->body());
+            if ($initResponse->status() !== 426) {
+                return ['ok' => false, 'error' => $lastError];
+            }
+        }
+
+        if (!$videoUrn || empty($uploadInstructions)) {
+            return ['ok' => false, 'error' => $lastError];
+        }
+
+        $handle = @fopen($absolutePath, 'rb');
+        if (!$handle) {
+            return ['ok' => false, 'error' => 'Could not open video file for upload.'];
+        }
+
+        $uploadedPartIds = [];
+        try {
+            foreach ($uploadInstructions as $instruction) {
+                $firstByte = (int) ($instruction['firstByte'] ?? 0);
+                $lastByte = (int) ($instruction['lastByte'] ?? ($fileSize - 1));
+                $uploadUrl = (string) ($instruction['uploadUrl'] ?? '');
+                $length = max(1, $lastByte - $firstByte + 1);
+
+                fseek($handle, $firstByte);
+                $chunk = fread($handle, $length);
+
+                $putResponse = Http::withToken($token)
+                    ->timeout(120)
+                    ->withBody($chunk, 'application/octet-stream')
+                    ->put($uploadUrl);
+
+                if (!$putResponse->successful()) {
+                    return [
+                        'ok' => false,
+                        'error' => 'LinkedIn Video Chunk Upload (' . $putResponse->status() . '): ' . $putResponse->body(),
+                    ];
+                }
+
+                $etag = trim((string) ($putResponse->header('ETag') ?: $putResponse->header('etag') ?: ''), '"');
+                if ($etag !== '') {
+                    $uploadedPartIds[] = $etag;
+                }
+            }
+        } finally {
+            fclose($handle);
+        }
+
+        $finalizeResponse = Http::withToken($token)
+            ->timeout(20)
+            ->withHeaders([
+                'X-Restli-Protocol-Version' => '2.0.0',
+                'Linkedin-Version' => $workingVersion,
+            ])
+            ->acceptJson()
+            ->post('https://api.linkedin.com/rest/videos?action=finalizeUpload', [
+                'finalizeUploadRequest' => [
+                    'video' => $videoUrn,
+                    'uploadToken' => '',
+                    'uploadedPartIds' => $uploadedPartIds,
+                ],
+            ]);
+
+        if (!$finalizeResponse->successful()) {
+            return [
+                'ok' => false,
+                'error' => 'LinkedIn Video Finalize (' . $finalizeResponse->status() . '): ' . ($finalizeResponse->json('message') ?? $finalizeResponse->body()),
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'video_urn' => $videoUrn,
         ];
     }
 }

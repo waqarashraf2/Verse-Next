@@ -86,19 +86,51 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
   const [content, setContent] = useState("");
   const [scheduledFor, setScheduledFor] = useState("");
   const [isAiGenerated, setIsAiGenerated] = useState(false);
-  const [imageFile, setImageFile] = useState(null);
-  const [imagePreview, setImagePreview] = useState("");
+  const [mediaFiles, setMediaFiles] = useState([]); // [{ file, url, isVideo }]
 
-  const handleImageChange = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setImageFile(file);
-    setImagePreview(URL.createObjectURL(file));
+  const handleMediaChange = (e) => {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (picked.length === 0) return;
+
+    const hasVideoInPicked = picked.some((f) => f.type.startsWith("video/"));
+    if (hasVideoInPicked) {
+      if (picked.length > 1 || mediaFiles.some((m) => !m.isVideo)) {
+        showError("LinkedIn allows either 1 video OR up to 9 images per post (not mixed).");
+        return;
+      }
+      const video = picked[0];
+      setMediaFiles([{ file: video, url: URL.createObjectURL(video), isVideo: true }]);
+      return;
+    }
+
+    if (mediaFiles.some((m) => m.isVideo)) {
+      showError("Remove the attached video first before adding images.");
+      return;
+    }
+
+    const combined = [
+      ...mediaFiles,
+      ...picked.map((file) => ({ file, url: URL.createObjectURL(file), isVideo: false })),
+    ].slice(0, 9);
+
+    if (mediaFiles.length + picked.length > 9) {
+      showError("Maximum 9 images allowed per LinkedIn post.");
+    }
+    setMediaFiles(combined);
   };
 
-  const clearImage = () => {
-    setImageFile(null);
-    setImagePreview("");
+  const removeMediaAt = (index) => {
+    setMediaFiles((prev) => {
+      const target = prev[index];
+      if (target?.url) URL.revokeObjectURL(target.url);
+      return prev.filter((_, idx) => idx !== index);
+    });
+  };
+
+  const clearMedia = () => {
+    mediaFiles.forEach((m) => m.url && URL.revokeObjectURL(m.url));
+    setMediaFiles([]);
   };
 
   const loadLinkedInData = async () => {
@@ -253,9 +285,9 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
       }
       if (settings.timezone) formData.append("timezone", settings.timezone);
       formData.append("is_ai_generated", isAiGenerated ? "1" : "0");
-      if (imageFile) {
-        formData.append("image", imageFile);
-      }
+      mediaFiles.forEach((item) => {
+        formData.append("media[]", item.file);
+      });
 
       const multipartHeaders = { ...headers };
       delete multipartHeaders["Content-Type"];
@@ -275,7 +307,7 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
       setContent("");
       setScheduledFor("");
       setIsAiGenerated(false);
-      clearImage();
+      clearMedia();
       showSuccess(payload.message);
       await loadLinkedInData();
     } catch (err) {
@@ -582,35 +614,81 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
               />
             </div>
 
-            {/* Image Upload & Preview */}
+            {/* Multi-Image or Video Upload & Preview */}
             <div>
-              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                <ImagePlus size={14} /> Attach Image / Screenshot (Optional)
-              </label>
-              {imagePreview ? (
-                <div className="relative inline-block rounded-2xl border border-slate-200 bg-slate-50 p-2">
-                  <img
-                    src={imagePreview}
-                    alt="LinkedIn post attachment preview"
-                    className="max-h-48 rounded-xl object-contain"
-                  />
-                  <button
-                    type="button"
-                    onClick={clearImage}
-                    className="absolute -right-2 -top-2 rounded-full bg-red-600 p-1 text-white shadow hover:bg-red-700"
-                    title="Remove image"
-                  >
-                    <X size={14} />
+              <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-700">
+                <span className="inline-flex items-center gap-1.5">
+                  <ImagePlus size={14} /> Attach Images (1–9) or Video (1)
+                </span>
+                {mediaFiles.length > 0 && (
+                  <button type="button" onClick={clearMedia} className="text-red-600 hover:underline">
+                    Clear all ({mediaFiles.length})
                   </button>
+                )}
+              </div>
+
+              {mediaFiles.length > 0 ? (
+                <div className="space-y-3">
+                  {mediaFiles[0].isVideo ? (
+                    <div className="relative inline-block w-full rounded-2xl border border-slate-200 bg-slate-900 p-2">
+                      <video
+                        src={mediaFiles[0].url}
+                        controls
+                        className="max-h-56 w-full rounded-xl object-contain"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeMediaAt(0)}
+                        className="absolute right-3 top-3 rounded-full bg-red-600 p-1 text-white shadow hover:bg-red-700"
+                        title="Remove video"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-3">
+                      {mediaFiles.map((item, idx) => (
+                        <div key={idx} className="relative rounded-2xl border border-slate-200 bg-slate-50 p-1.5">
+                          <img
+                            src={item.url}
+                            alt={`Attachment ${idx + 1}`}
+                            className="h-24 w-24 rounded-xl object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeMediaAt(idx)}
+                            className="absolute -right-2 -top-2 rounded-full bg-red-600 p-1 text-white shadow hover:bg-red-700"
+                            title="Remove image"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ))}
+                      {mediaFiles.length < 9 && (
+                        <label className="flex h-28 w-28 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 text-[11px] font-semibold text-slate-600 hover:border-[#4d61b7] hover:bg-[#eef1ff]/40">
+                          <ImagePlus size={18} className="text-[#4d61b7]" />
+                          <span>Add more</span>
+                          <input
+                            type="file"
+                            multiple
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            onChange={handleMediaChange}
+                            className="hidden"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <label className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-slate-300 bg-slate-50/60 px-4 py-3 text-xs font-semibold text-slate-600 transition hover:border-[#4d61b7] hover:bg-[#eef1ff]/40">
                   <ImagePlus size={16} className="text-[#4d61b7]" />
-                  <span>Click to upload screenshot or image (PNG, JPG, WebP — max 8MB)</span>
+                  <span>Click to upload 1 or multiple images (PNG, JPG, WebP) or 1 video (MP4, MOV, WebM)</span>
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    onChange={handleImageChange}
+                    multiple
+                    accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm"
+                    onChange={handleMediaChange}
                     className="hidden"
                   />
                 </label>
@@ -724,7 +802,28 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
 
                 <p className="whitespace-pre-line text-sm text-slate-700 line-clamp-4">{post.content}</p>
 
-                {post.image_url && (
+                {Array.isArray(post.media_urls) && post.media_urls.length > 0 ? (
+                  post.media_type === "video" ? (
+                    <div className="mt-3">
+                      <video
+                        src={post.media_urls[0]}
+                        controls
+                        className="max-h-48 rounded-xl border border-slate-200 bg-slate-900"
+                      />
+                    </div>
+                  ) : (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {post.media_urls.map((url, idx) => (
+                        <img
+                          key={idx}
+                          src={url}
+                          alt={`Attached post media ${idx + 1}`}
+                          className="h-24 w-24 rounded-xl border border-slate-200 object-cover"
+                        />
+                      ))}
+                    </div>
+                  )
+                ) : post.image_url ? (
                   <div className="mt-3">
                     <img
                       src={post.image_url}
@@ -732,7 +831,7 @@ export default function AdminLinkedInPanel({ apiBase, headers, onNotify, onError
                       className="max-h-40 rounded-xl border border-slate-200 object-contain"
                     />
                   </div>
-                )}
+                ) : null}
 
                 <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-slate-500">
                   {post.scheduled_for && <span>Scheduled: {new Date(post.scheduled_for).toLocaleString()}</span>}

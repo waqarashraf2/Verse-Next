@@ -137,7 +137,9 @@ class AdminLinkedInController extends Controller
             'scheduled_for' => ['nullable', 'date'],
             'timezone' => ['nullable', 'string', 'max:64'],
             'is_ai_generated' => ['nullable', 'boolean'],
-            'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp,gif', 'max:8192'],
+            'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp,gif', 'max:10240'],
+            'media' => ['nullable', 'array', 'max:9'],
+            'media.*' => ['file', 'mimes:jpg,jpeg,png,webp,gif,mp4,mov,webm', 'max:51200'],
         ]);
 
         $scheduledForUtc = null;
@@ -152,15 +154,59 @@ class AdminLinkedInController extends Controller
             $scheduledForUtc = Carbon::parse($validated['scheduled_for'], $tz)->utc();
         }
 
-        $imagePath = null;
+        $files = $request->file('media', []);
+        if (!is_array($files)) {
+            $files = $files ? [$files] : [];
+        }
         if ($request->hasFile('image')) {
-            $imagePath = $request->file('image')->store('linkedin-posts', 'public');
+            $files[] = $request->file('image');
+        }
+
+        $videoCount = 0;
+        $imageCount = 0;
+        foreach ($files as $file) {
+            $mime = (string) $file->getMimeType();
+            if (str_starts_with($mime, 'video/')) {
+                $videoCount++;
+            } else {
+                $imageCount++;
+            }
+        }
+
+        if ($videoCount > 0 && $imageCount > 0) {
+            return response()->json([
+                'status' => false,
+                'message' => 'LinkedIn does not allow mixing video and images in the same post. Upload either 1 video or up to 9 images.',
+            ], 422);
+        }
+
+        if ($videoCount > 1) {
+            return response()->json([
+                'status' => false,
+                'message' => 'LinkedIn allows only 1 video per post.',
+            ], 422);
+        }
+
+        $mediaPaths = [];
+        foreach ($files as $file) {
+            $mediaPaths[] = $file->store('linkedin-posts', 'public');
+        }
+
+        $mediaType = null;
+        if ($videoCount === 1) {
+            $mediaType = 'video';
+        } elseif ($imageCount > 1) {
+            $mediaType = 'multi_image';
+        } elseif ($imageCount === 1) {
+            $mediaType = 'image';
         }
 
         $post = LinkedInPost::create([
             'topic' => $validated['topic'] ?? null,
             'content' => $validated['content'],
-            'image_path' => $imagePath,
+            'image_path' => $mediaType !== 'video' ? ($mediaPaths[0] ?? null) : null,
+            'media_type' => $mediaType,
+            'media_paths' => !empty($mediaPaths) ? $mediaPaths : null,
             'status' => $validated['action'] === 'schedule' ? 'scheduled' : 'draft',
             'scheduled_for' => $scheduledForUtc,
             'is_ai_generated' => filter_var($validated['is_ai_generated'] ?? false, FILTER_VALIDATE_BOOLEAN),
@@ -211,8 +257,15 @@ class AdminLinkedInController extends Controller
 
     public function destroyPost(LinkedInPost $post)
     {
-        if ($post->image_path && Storage::disk('public')->exists($post->image_path)) {
-            Storage::disk('public')->delete($post->image_path);
+        $paths = is_array($post->media_paths) ? $post->media_paths : [];
+        if ($post->image_path) {
+            $paths[] = $post->image_path;
+        }
+
+        foreach (array_unique($paths) as $path) {
+            if ($path && Storage::disk('public')->exists($path)) {
+                Storage::disk('public')->delete($path);
+            }
         }
 
         $post->delete();
